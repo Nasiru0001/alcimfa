@@ -2,60 +2,23 @@ import express from "express";
 import { 
   uploadResult, 
   updateResult, 
+  deleteResult,
   getStudentResult, 
   renderResultCard 
 } from "../controllers/resultController.js";
-import { protect, protectAdminOrTeacher } from "../middleware/authMiddleware.js";
-import Result from "../models/resultModel.js";
+import { protectAdminOrTeacher } from "../middleware/authMiddleware.js";
 
 const router = express.Router();
 
 // ==========================================
 // RESULT & SCORE ROUTES
-// Teachers & Admins can upload and update scores
+// Teachers & Admins can upload, update, and delete scores (scoped for teachers)
 // ==========================================
 router.post("/", protectAdminOrTeacher, uploadResult);
 router.put("/:id", protectAdminOrTeacher, updateResult);
+router.delete("/:id", protectAdminOrTeacher, deleteResult);
 router.get("/card/:studentId", renderResultCard);  // Specific route FIRST
 router.get("/:studentId", getStudentResult);       // Dynamic route LAST
-
-// ==========================================
-// DELETE RESULT ENDPOINT
-// ==========================================
-router.delete("/:id", protect, async (req, res) => {
-  try {
-    const resultId = req.params.id;
-    
-    console.log('🗑️ Attempting to delete result:', resultId);
-    
-    // Find the result first
-    const result = await Result.findById(resultId);
-    if (!result) {
-      return res.status(404).json({ 
-        success: false,
-        message: "Result not found" 
-      });
-    }
-    
-    // Delete the result
-    await Result.findByIdAndDelete(resultId);
-    
-    console.log(`✅ Successfully deleted result ID: ${resultId}`);
-    
-    return res.status(200).json({ 
-      success: true,
-      message: "Result deleted successfully",
-      data: { id: resultId }
-    });
-    
-  } catch (error) {
-    console.error("❌ Delete result error:", error);
-    res.status(500).json({ 
-      success: false,
-      message: "Failed to delete result: " + error.message 
-    });
-  }
-});
 
 // ==========================================
 // OPTION 3: PUBLIC WITH OPTIONAL AUTH

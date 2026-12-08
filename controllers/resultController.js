@@ -20,7 +20,7 @@ export const findStudentByIdOrReg = async (identifier) => {
 };
 
 // Helper to calculate grade and remark based on total score (out of 100)
-const computeGradeAndRemark = (total) => {
+export const computeGradeAndRemark = (total) => {
   if (total >= 70) return { grade: "A", remark: "Excellent" };
   if (total >= 60) return { grade: "B", remark: "Very Good" };
   if (total >= 50) return { grade: "C", remark: "Good" };
@@ -29,7 +29,7 @@ const computeGradeAndRemark = (total) => {
 };
 
 // Helper to calculate GPA based on average score
-const computeGPA = (average) => {
+export const computeGPA = (average) => {
   if (average >= 70) return "4.00";
   if (average >= 60) return "3.00";
   if (average >= 50) return "2.00";
@@ -37,10 +37,10 @@ const computeGPA = (average) => {
   return "0.00";
 };
 
-// Helper to normalize class levels (e.g. "JSS 1", "JSS1", "jss-1" -> "jss1")
-const normalizeClass = (c) => (c || "").toString().toLowerCase().replace(/[\s\-_]+/g, "");
+// Helper to normalize class levels (e.g. "JSS 1", "JSS1", "SSS 2", "SSS2" -> "sss2")
+export const normalizeClass = (c) => (c || "").toString().toLowerCase().replace(/[\s\-_]+/g, "");
 // Helper to normalize subject names
-const normalizeSubject = (s) => (s || "").toString().toLowerCase().trim().replace(/\s+/g, " ");
+export const normalizeSubject = (s) => (s || "").toString().toLowerCase().trim().replace(/\s+/g, " ");
 
 // @desc Upload student result / CA and Exam scores
 // @route POST /api/results or POST /api/scores
@@ -237,7 +237,26 @@ export const uploadResult = async (req, res) => {
 export const updateResult = async (req, res) => {
   try {
     const { id } = req.params;
-    const { subjects, headRemark, teacherRemark, term, session } = req.body;
+    const {
+      subjects,
+      subject,
+      ca1,
+      ca2,
+      exam,
+      headRemark,
+      teacherRemark,
+      term,
+      session,
+      originalSubject,
+      mergeSubjects,
+    } = req.body;
+
+    const incomingSubjects =
+      Array.isArray(subjects) && subjects.length > 0
+        ? subjects
+        : subject
+        ? [{ name: subject, ca1, ca2, exam }]
+        : null;
 
     // 1. Mongoose query: Find result by ID and populate associated student
     const result = await Result.findById(id).populate("student");
@@ -251,11 +270,11 @@ export const updateResult = async (req, res) => {
     const isAdmin = Boolean(req.admin || req.userType === "admin" || (req.user && req.user.role === "admin"));
     const isTeacher = req.user && req.user.role === "teacher";
 
-    if (isTeacher && !isAdmin && Array.isArray(subjects) && subjects.length > 0) {
+    if (isTeacher && !isAdmin && incomingSubjects && incomingSubjects.length > 0) {
       const studentClass = normalizeClass(student?.classLevel);
       const teacherAssignments = req.user.assignedSubjects || [];
 
-      for (const s of subjects) {
+      for (const s of incomingSubjects) {
         const subName = normalizeSubject(s.name || s.subjectName);
 
         const isAuthorized = teacherAssignments.some((item) => {
@@ -282,11 +301,10 @@ export const updateResult = async (req, res) => {
     }
 
     // 3. Process and validate updated subjects if provided
-    if (subjects && Array.isArray(subjects) && subjects.length > 0) {
-      let totalScore = 0;
+    if (incomingSubjects && incomingSubjects.length > 0) {
       const gradedSubjects = [];
 
-      for (const s of subjects) {
+      for (const s of incomingSubjects) {
         if (!s.name) {
           return res.status(400).json({ success: false, message: "Each subject must have a 'name' field" });
         }
@@ -346,7 +364,6 @@ export const updateResult = async (req, res) => {
         }
 
         const { grade, remark } = computeGradeAndRemark(subjectTotal);
-        totalScore += subjectTotal;
 
         gradedSubjects.push({
           name: s.name.trim(),
@@ -359,10 +376,48 @@ export const updateResult = async (req, res) => {
         });
       }
 
-      const average = totalScore / gradedSubjects.length;
+      // Merge into existing subjects when updating as teacher or in single-subject edit mode
+      const shouldMerge = Boolean((isTeacher && !isAdmin) || mergeSubjects === true || originalSubject);
+
+      if (shouldMerge) {
+        const merged = result.subjects.map((existing) => ({
+          name: existing.name,
+          ca1: existing.ca1,
+          ca2: existing.ca2,
+          exam: existing.exam,
+          total: existing.total,
+          grade: existing.grade,
+          remark: existing.remark,
+        }));
+
+        for (const updatedSub of gradedSubjects) {
+          const targetNorm = normalizeSubject(updatedSub.name);
+          const origNorm = originalSubject && gradedSubjects.length === 1 ? normalizeSubject(originalSubject) : null;
+
+          const existingNewIdx = merged.findIndex((item) => normalizeSubject(item.name) === targetNorm);
+          const existingOrigIdx = origNorm ? merged.findIndex((item) => normalizeSubject(item.name) === origNorm) : -1;
+
+          if (existingOrigIdx >= 0 && existingNewIdx >= 0 && existingOrigIdx !== existingNewIdx) {
+            merged[existingNewIdx] = updatedSub;
+            merged.splice(existingOrigIdx, 1);
+          } else if (existingOrigIdx >= 0) {
+            merged[existingOrigIdx] = updatedSub;
+          } else if (existingNewIdx >= 0) {
+            merged[existingNewIdx] = updatedSub;
+          } else {
+            merged.push(updatedSub);
+          }
+        }
+
+        result.subjects = merged;
+      } else {
+        result.subjects = gradedSubjects;
+      }
+
+      const totalScore = result.subjects.reduce((sum, s) => sum + (s.total || 0), 0);
+      const average = result.subjects.length > 0 ? totalScore / result.subjects.length : 0;
       const gpa = computeGPA(average);
 
-      result.subjects = gradedSubjects;
       result.totalScore = totalScore;
       result.average = Number(average.toFixed(2));
       result.gpa = Number(gpa);
@@ -389,6 +444,59 @@ export const updateResult = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: error.message || "Failed to update scores"
+    });
+  }
+};
+
+// @desc Delete a student result record (Admin full access; Teacher scoped to assigned classes)
+// @route DELETE /api/results/:id or DELETE /api/scores/:id
+export const deleteResult = async (req, res) => {
+  try {
+    const { id } = req.params;
+
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+      return res.status(400).json({ success: false, message: "Invalid result ID format" });
+    }
+
+    const result = await Result.findById(id).populate("student");
+    if (!result) {
+      return res.status(404).json({ success: false, message: "Result not found" });
+    }
+
+    const isAdmin = Boolean(req.admin || req.userType === "admin" || (req.user && req.user.role === "admin"));
+    const isTeacher = req.user && req.user.role === "teacher";
+
+    if (isTeacher && !isAdmin) {
+      const studentClassNorm = normalizeClass(result.student?.classLevel);
+      const assignedFromClasses = Array.isArray(req.user.assignedClasses) ? req.user.assignedClasses : [];
+      const assignedFromSubjects = Array.isArray(req.user.assignedSubjects)
+        ? req.user.assignedSubjects.map((s) => (s && typeof s === "object" ? s.classLevel : null)).filter(Boolean)
+        : [];
+
+      const allowedNormClasses = [...assignedFromClasses, ...assignedFromSubjects]
+        .map(normalizeClass)
+        .filter(Boolean);
+
+      if (!studentClassNorm || allowedNormClasses.length === 0 || !allowedNormClasses.includes(studentClassNorm)) {
+        return res.status(403).json({
+          success: false,
+          message: "Access denied. You are not assigned to this class.",
+        });
+      }
+    }
+
+    await Result.findByIdAndDelete(id);
+
+    return res.status(200).json({
+      success: true,
+      message: "Result deleted successfully",
+      data: { id },
+    });
+  } catch (error) {
+    console.error("Error in deleteResult:", error);
+    return res.status(500).json({
+      success: false,
+      message: "Failed to delete result: " + error.message,
     });
   }
 };

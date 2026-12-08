@@ -34,20 +34,28 @@
           </button>
         </header>
 
+        <div id="review-error-alert" style="display: none; background: #f8d7da; color: #721c24; padding: 12px; border-radius: 6px; margin: 15px 0;"></div>
+        <div id="review-success-alert" style="display: none; background: #d4edda; color: #155724; padding: 12px; border-radius: 6px; margin: 15px 0;"></div>
+
         <div class="cards">
           <form method="GET" action="/teacher/review" class="filters card" style="display: flex; gap: 15px; flex-wrap: wrap; align-items: flex-end; width: 100%;">
             <div class="filter-box" style="flex: 1; min-width: 160px;">
                 <label for="filter-class" style="display: block; font-weight: bold; margin-bottom: 5px;">Class:</label>
                 <select id="filter-class" name="class" style="width: 100%; padding: 8px; border-radius: 6px; border: 1px solid #ccc;">
-                  <option value="all">All Assigned Classes</option>
+                  <option value="all" <%= (!locals.selectedClass || selectedClass === 'all') ? 'selected' : '' %>>All Assigned Classes</option>
+                  <% const selNorm = typeof selectedClassNorm !== 'undefined' ? selectedClassNorm : (locals.selectedClass || '').toString().toLowerCase().replace(/[\s\-_]+/g, ''); %>
                   <% if (locals.assignedClassesList && assignedClassesList.length > 0) { %>
                     <% assignedClassesList.forEach(c => { %>
-                      <option value="<%= c %>" <%= selectedClass === c ? 'selected' : '' %>><%= c %></option>
+                      <% const cNorm = c.toString().toLowerCase().replace(/[\s\-_]+/g, ''); %>
+                      <option value="<%= c %>" <%= selNorm === cNorm ? 'selected' : '' %>><%= c %></option>
                     <% }) %>
                   <% } else { %>
-                    <option value="JSS1" <%= selectedClass === 'JSS1' ? 'selected' : '' %>>JSS1</option>
-                    <option value="JSS2" <%= selectedClass === 'JSS2' ? 'selected' : '' %>>JSS2</option>
-                    <option value="JSS3" <%= selectedClass === 'JSS3' ? 'selected' : '' %>>JSS3</option>
+                    <option value="JSS1" <%= selNorm === 'jss1' ? 'selected' : '' %>>JSS1</option>
+                    <option value="JSS2" <%= selNorm === 'jss2' ? 'selected' : '' %>>JSS2</option>
+                    <option value="JSS3" <%= selNorm === 'jss3' ? 'selected' : '' %>>JSS3</option>
+                    <option value="SSS1" <%= selNorm === 'sss1' ? 'selected' : '' %>>SSS1</option>
+                    <option value="SSS2" <%= selNorm === 'sss2' ? 'selected' : '' %>>SSS2</option>
+                    <option value="SSS3" <%= selNorm === 'sss3' ? 'selected' : '' %>>SSS3</option>
                   <% } %>
                 </select>
             </div>
@@ -82,14 +90,21 @@
                   <th style="padding: 10px;">Total</th>
                   <th style="padding: 10px;">Average</th>
                   <th style="padding: 10px;">Status</th>
-                  <th style="padding: 10px;">Report Card</th>
+                  <th style="padding: 10px;">Actions</th>
               </tr>
               </thead>
               <tbody id="results-body">
               <% if (locals.results && results.length > 0) { %>
                 <% results.forEach(res => { %>
-                  <tr style="border-bottom: 1px solid #eee;">
-                    <td style="padding: 10px; font-weight: bold;"><%= res.student ? res.student.name : 'Unknown' %></td>
+                  <tr style="border-bottom: 1px solid #eee;" data-result-id="<%= res._id %>">
+                    <td style="padding: 10px; font-weight: bold;">
+                      <%= res.student ? res.student.name : 'Unknown' %>
+                      <% if (res.subjects && res.subjects.length > 0) { %>
+                        <div style="font-size: 12px; font-weight: normal; color: #64748b; margin-top: 2px;">
+                          <%= res.subjects.map(s => s.name).join(', ') %>
+                        </div>
+                      <% } %>
+                    </td>
                     <td style="padding: 10px;"><%= res.student ? res.student.regNumber : '-' %></td>
                     <td style="padding: 10px;"><%= res.student ? res.student.classLevel : '-' %></td>
                     <td style="padding: 10px;"><%= res.term %></td>
@@ -99,9 +114,26 @@
                     <td style="padding: 10px; font-weight: bold; color: <%= res.resultStatus === 'Pass' ? 'green' : 'red' %>;"><%= res.resultStatus %></td>
                     <td style="padding: 10px;">
                       <% if (res.student) { %>
-                        <a href="/api/results/card/<%= res.student._id %>?term=<%= encodeURIComponent(res.term) %>&session=<%= encodeURIComponent(res.session) %>" target="_blank" style="color: #0066cc; text-decoration: underline;">
-                          <i class="fa fa-print"></i> View Card
-                        </a>
+                        <div style="display: flex; gap: 8px; flex-wrap: wrap; align-items: center;">
+                          <a href="/api/results/card/<%= res.student._id %>?term=<%= encodeURIComponent(res.term) %>&session=<%= encodeURIComponent(res.session) %>" target="_blank" style="background: #eff6ff; color: #0066cc; padding: 5px 10px; border-radius: 5px; font-size: 13px; font-weight: 600; text-decoration: none; border: 1px solid #bfdbfe;">
+                            <i class="fa fa-print"></i> View Card
+                          </a>
+                          <a href="/teacher/upload?editResultId=<%= res._id %>&subject=<%= encodeURIComponent(res.editableSubject || '') %>" style="background: #fef3c7; color: #92400e; padding: 5px 10px; border-radius: 5px; font-size: 13px; font-weight: 600; text-decoration: none; border: 1px solid #fde68a;">
+                            <i class="fa-solid fa-pen-to-square"></i> Edit Score
+                          </a>
+                          <button
+                            type="button"
+                            class="btn-danger"
+                            onclick="handleDeleteReviewResult(this)"
+                            data-result-id="<%= res._id %>"
+                            data-student-name="<%= res.student.name %>"
+                            data-term="<%= res.term %>"
+                            style="background: #dc2626; color: #ffffff; border: 1px solid #b91c1c; padding: 5px 10px; border-radius: 5px; font-size: 13px; font-weight: 600; cursor: pointer; display: inline-flex; align-items: center; gap: 5px;"
+                            title="Delete overall result"
+                          >
+                            <i class="fa-solid fa-trash"></i> Delete
+                          </button>
+                        </div>
                       <% } %>
                     </td>
                   </tr>
@@ -124,6 +156,69 @@
           menuBtn.addEventListener('click', () => {
             sidebar.classList.toggle('active');
           });
+        }
+
+        async function handleDeleteReviewResult(btn) {
+          const resultId = btn.dataset.resultId;
+          const studentName = btn.dataset.studentName || 'this student';
+          const term = btn.dataset.term || '';
+          if (!resultId) return;
+
+          const confirmed = confirm(
+            `Are you sure you want to delete this student's overall result${term ? ` (${studentName} - ${term})` : ''}? This action cannot be undone.`
+          );
+          if (!confirmed) return;
+
+          const errorAlert = document.getElementById('review-error-alert');
+          const successAlert = document.getElementById('review-success-alert');
+          if (errorAlert) errorAlert.style.display = 'none';
+          if (successAlert) successAlert.style.display = 'none';
+
+          const originalHtml = btn.innerHTML;
+          btn.disabled = true;
+          btn.innerHTML = '<i class="fa fa-spinner fa-spin"></i> Deleting...';
+
+          try {
+            const response = await fetch(`/api/results/${encodeURIComponent(resultId)}`, {
+              method: 'DELETE',
+              headers: {
+                'Accept': 'application/json',
+                'Content-Type': 'application/json',
+              },
+            });
+
+            const data = await response.json();
+
+            if (response.ok && data.success) {
+              const row = document.querySelector(`#results-body tr[data-result-id="${resultId}"]`);
+              if (row) row.remove();
+
+              const tbody = document.getElementById('results-body');
+              if (tbody && tbody.querySelectorAll('tr').length === 0) {
+                tbody.innerHTML = '<tr><td colspan="9" style="padding: 20px; text-align: center; color: #777;">No results found matching this filter.</td></tr>';
+              }
+
+              if (successAlert) {
+                successAlert.innerText = `✅ Deleted overall result for ${studentName} successfully.`;
+                successAlert.style.display = 'block';
+              }
+            } else {
+              if (errorAlert) {
+                errorAlert.innerText = '❌ ' + (data.message || 'Failed to delete result.');
+                errorAlert.style.display = 'block';
+              }
+              btn.disabled = false;
+              btn.innerHTML = originalHtml;
+            }
+          } catch (err) {
+            console.error('Delete result error:', err);
+            if (errorAlert) {
+              errorAlert.innerText = '❌ Network error while deleting result.';
+              errorAlert.style.display = 'block';
+            }
+            btn.disabled = false;
+            btn.innerHTML = originalHtml;
+          }
         }
     </script>
 </body>

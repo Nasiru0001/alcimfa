@@ -11,6 +11,58 @@
   <link rel="stylesheet" href="/css/teacher-style.css">
   <link href="https://fonts.cdnfonts.com/css/manrope" rel="stylesheet">
   <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.0/css/all.min.css">
+  <style>
+    .btn-edit-score {
+      background: #fef3c7;
+      color: #92400e;
+      border: 1px solid #fde68a;
+      padding: 5px 12px;
+      border-radius: 5px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: all 0.2s;
+      margin-left: -5px;
+    }
+
+    .btn-edit-score:hover {
+      background: #fde68a;
+    }
+
+    .btn-delete-score {
+      background: #dc2626;
+      color: #ffffff;
+      border: 1px solid #b91c1c;
+      padding: 5px 12px;
+      border-radius: 5px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      transition: all 0.2s;
+      margin-left: -40px;
+    }
+
+    .btn-delete-score:hover {
+      background: #b91c1c;
+    }
+
+    .action-btn-group {
+      display: flex;
+      align-items: start;
+      justify-content: start;
+    }
+
+    .edit-mode-form {
+      border: 2px solid #f59e0b !important;
+      background: #fffdf7 !important;
+    }
+  </style>
 </head>
 
 <body>
@@ -67,13 +119,25 @@
             </div>
             <% } %>
 
+              <div id="client-error-alert"
+                style="display: none; background: #f8d7da; color: #721c24; padding: 12px; border-radius: 6px; margin: 15px 0;">
+              </div>
+              <div id="client-success-alert"
+                style="display: none; background: #d4edda; color: #155724; padding: 12px; border-radius: 6px; margin: 15px 0;">
+              </div>
+
               <section class="upload-container">
-                <!-- MANUAL UPLOAD -->
+                <!-- MANUAL UPLOAD & EDIT FORM -->
                 <div class="upload-box" style="width: 100%;">
-                  <h2 style="color: black;"><i class="fa-solid fa-pen"></i> Record Assessment Scores</h2>
+                  <h2 id="form-heading" style="color: black;"><i class="fa-solid fa-pen"></i> Record Assessment Scores
+                  </h2>
 
                   <form id="manual-form" action="/teacher/upload/manual" method="POST"
                     style="margin-left: 0; background: #fdfdfd; border: 1px solid #ddd; padding: 25px; border-radius: 12px; color: #333;">
+                    <input type="hidden" id="editResultId" name="editResultId" value="">
+                    <input type="hidden" id="originalSubject" name="originalSubject" value="">
+                    <input type="hidden" id="originalStudentIdentifier" value="">
+
                     <div class="form-row" style="display: flex; gap: 15px; flex-wrap: wrap; margin-bottom: 15px;">
                       <div style="flex: 1; min-width: 180px;">
                         <label for="class" style="display: block; font-weight: bold; margin-bottom: 5px;">Class
@@ -88,12 +152,12 @@
                               </option>
                               <% }) %>
                                 <% } else { %>
-                                  <option>JSS1</option>
-                                  <option>JSS2</option>
-                                  <option>JSS3</option>
-                                  <option>SS1</option>
-                                  <option>SS2</option>
-                                  <option>SS3</option>
+                                  <option value="JSS1">JSS1</option>
+                                  <option value="JSS2">JSS2</option>
+                                  <option value="JSS3">JSS3</option>
+                                  <option value="SSS1">SSS1</option>
+                                  <option value="SSS2">SSS2</option>
+                                  <option value="SSS3">SSS3</option>
                                   <% } %>
                         </select>
                       </div>
@@ -137,11 +201,12 @@
                             style="width: 100%; padding: 10px; border-radius: 6px; border: 1px solid #ccc;">
                             <% assignedSubjectsList.forEach(s=> { %>
                               <% const subVal=typeof s==='string' ? s : s.subjectName; %>
-                                <% const subLabel=typeof s==='string' ? s : `${s.subjectName} (${s.classLevel})`; %>
-                                  <option value="<%= subVal %>">
-                                    <%= subLabel %>
-                                  </option>
-                                  <% }) %>
+                                <% const subClass=typeof s==='string' ? '' : (s.classLevel || '' ); %>
+                                  <% const subLabel=typeof s==='string' ? s : `${s.subjectName} (${s.classLevel})`; %>
+                                    <option value="<%= subVal %>" data-class="<%= subClass %>">
+                                      <%= subLabel %>
+                                    </option>
+                                    <% }) %>
                           </select>
                           <% } else { %>
                             <input type="text" id="subject" name="subject" placeholder="e.g. Mathematics" required
@@ -181,10 +246,17 @@
                         style="width: 100%; padding: 10px; border-radius: 6px; border: 1px solid #ccc;">
                     </div>
 
-                    <button type="submit" class="btn"
-                      style="background: #0066cc; color: white; padding: 12px 24px; border: none; border-radius: 6px; font-weight: bold; cursor: pointer;">
-                      <i class="fa-solid fa-save"></i> Save Assessment Score
-                    </button>
+                    <div style="display: flex; gap: 12px; align-items: center; flex-wrap: wrap;">
+                      <button type="submit" id="submit-btn" class="btn"
+                        style="background: #0066cc; color: white; padding: 12px 24px; border: none; border-radius: 6px; font-weight: bold; cursor: pointer;">
+                        <i class="fa-solid fa-save"></i> Save Assessment Score
+                      </button>
+
+                      <button type="button" id="cancel-edit-btn" onclick="resetToNewEntryMode()"
+                        style="display: none; background: #e2e8f0; color: #334155; padding: 12px 20px; border: none; border-radius: 6px; font-weight: bold; cursor: pointer;">
+                        <i class="fa-solid fa-xmark"></i> Cancel Edit
+                      </button>
+                    </div>
                   </form>
 
                   <table id="results-table"
@@ -198,20 +270,31 @@
                         <th style="padding: 10px;">CA</th>
                         <th style="padding: 10px;">Exam</th>
                         <th style="padding: 10px;">Total</th>
+                        <th style="padding: 10px;">Actions</th>
                       </tr>
                     </thead>
-                    <tbody>
+                    <tbody id="results-table-body">
                       <% if (locals.uploadedResults && uploadedResults.length> 0) { %>
                         <% uploadedResults.forEach(r=> { %>
-                          <tr style="border-bottom: 1px solid #eee;">
+                          <tr style="border-bottom: 1px solid #eee;" data-result-id="<%= r.resultId %>">
                             <td style="padding: 10px; font-weight: bold;">
                               <%= r.studentName %>
+                                <% if (r.regNumber) { %>
+                                  <div style="font-size: 12px; font-weight: normal; color: #64748b;">
+                                    <%= r.regNumber %>
+                                  </div>
+                                  <% } %>
                             </td>
                             <td style="padding: 10px;">
                               <%= r.class %>
                             </td>
                             <td style="padding: 10px;">
                               <%= r.term %>
+                                <% if (r.session) { %>
+                                  <div style="font-size: 12px; color: #64748b;">
+                                    <%= r.session %>
+                                  </div>
+                                  <% } %>
                             </td>
                             <td style="padding: 10px;">
                               <%= r.subject %>
@@ -225,11 +308,29 @@
                             <td style="padding: 10px; font-weight: bold;">
                               <%= r.total %> (<%= r.grade %>)
                             </td>
+                            <td style="padding: 10px;">
+                              <div class="action-btn-group">
+                                <button type="button" class="btn-edit-score" onclick="handleEditButtonClick(this)"
+                                  data-result-id="<%= r.resultId %>" data-class="<%= r.class %>"
+                                  data-term="<%= r.term %>" data-session="<%= r.session %>"
+                                  data-student-identifier="<%= r.studentIdentifier %>" data-subject="<%= r.subject %>"
+                                  data-ca1="<%= r.ca1 %>" data-ca2="<%= r.ca2 %>" data-exam="<%= r.exam %>"
+                                  data-remark="<%= r.teacherRemark %>">
+                                  <i class="fa-solid fa-pen-to-square"></i> Edit
+                                </button>
+                                <button type="button" class="btn-delete-score btn-danger"
+                                  onclick="handleDeleteButtonClick(this)" data-result-id="<%= r.resultId %>"
+                                  data-student-name="<%= r.studentName %>" data-term="<%= r.term %>"
+                                  title="Delete overall result">
+                                  <i class="fa-solid fa-trash"></i> Delete
+                                </button>
+                              </div>
+                            </td>
                           </tr>
                           <% }) %>
                             <% } else { %>
                               <tr>
-                                <td colspan="7" style="padding: 20px; text-align: center; color: #777;">No recent scores
+                                <td colspan="8" style="padding: 20px; text-align: center; color: #777;">No recent scores
                                   recorded yet.</td>
                               </tr>
                               <% } %>
@@ -248,6 +349,292 @@
         sidebar.classList.toggle('active');
       });
     }
+
+    const defaultSession = "<%= typeof currentSession !== 'undefined' ? currentSession : '2024/2025' %>";
+    const manualForm = document.getElementById('manual-form');
+    const formHeading = document.getElementById('form-heading');
+    const submitBtn = document.getElementById('submit-btn');
+    const cancelEditBtn = document.getElementById('cancel-edit-btn');
+    const editResultIdInput = document.getElementById('editResultId');
+    const originalSubjectInput = document.getElementById('originalSubject');
+    const originalStudentInput = document.getElementById('originalStudentIdentifier');
+    const clientErrorAlert = document.getElementById('client-error-alert');
+
+    function normalizeClassClient(c) {
+      return (c || '').toString().toLowerCase().replace(/[\s\-_]+/g, '');
+    }
+
+    function normalizeSubjectClient(s) {
+      return (s || '').toString().toLowerCase().trim().replace(/\s+/g, ' ');
+    }
+
+    function setClassSelectValue(classLevel) {
+      const classSelect = document.getElementById('class');
+      if (!classSelect || !classLevel) return;
+      const targetNorm = normalizeClassClient(classLevel);
+      for (const opt of classSelect.options) {
+        if (normalizeClassClient(opt.value) === targetNorm) {
+          classSelect.value = opt.value;
+          return;
+        }
+      }
+      // If class option isn't in dropdown yet, add it dynamically so form always populates
+      const newOpt = new Option(classLevel, classLevel, true, true);
+      classSelect.add(newOpt);
+      classSelect.value = classLevel;
+    }
+
+    function setTermSelectValue(term) {
+      const termSelect = document.getElementById('term');
+      if (!termSelect || !term) return;
+      const target = term.trim().toLowerCase();
+      for (const opt of termSelect.options) {
+        if (opt.value.trim().toLowerCase() === target) {
+          termSelect.value = opt.value;
+          return;
+        }
+      }
+      const newOpt = new Option(term, term, true, true);
+      termSelect.add(newOpt);
+      termSelect.value = term;
+    }
+
+    function setSubjectFieldValue(subjectName, classLevel) {
+      const subjectEl = document.getElementById('subject');
+      if (!subjectEl || !subjectName) return;
+
+      if (subjectEl.tagName.toLowerCase() === 'select') {
+        const targetSubNorm = normalizeSubjectClient(subjectName);
+        const targetClassNorm = normalizeClassClient(classLevel);
+
+        // First pass: match both subject name and normalized class level
+        for (const opt of subjectEl.options) {
+          if (
+            normalizeSubjectClient(opt.value) === targetSubNorm &&
+            targetClassNorm &&
+            normalizeClassClient(opt.dataset.class) === targetClassNorm
+          ) {
+            opt.selected = true;
+            return;
+          }
+        }
+        // Second pass: match subject name alone
+        for (const opt of subjectEl.options) {
+          if (normalizeSubjectClient(opt.value) === targetSubNorm) {
+            opt.selected = true;
+            return;
+          }
+        }
+        // Fallback: append option so subject is still displayed
+        const newOpt = new Option(subjectName, subjectName, true, true);
+        subjectEl.add(newOpt);
+        subjectEl.value = subjectName;
+      } else {
+        subjectEl.value = subjectName;
+      }
+    }
+
+    function enterEditMode(record) {
+      if (!record) return;
+      if (clientErrorAlert) clientErrorAlert.style.display = 'none';
+
+      setClassSelectValue(record.classLevel || record.class);
+      setTermSelectValue(record.term);
+      document.getElementById('session').value = record.session || defaultSession;
+      document.getElementById('studentIdentifier').value = record.studentIdentifier || '';
+      setSubjectFieldValue(record.subject, record.classLevel || record.class);
+
+      document.getElementById('ca1').value = record.ca1 ?? 0;
+      document.getElementById('ca2').value = record.ca2 ?? 0;
+      document.getElementById('exam').value = record.exam ?? 0;
+      document.getElementById('teacherRemark').value = record.teacherRemark || '';
+
+      editResultIdInput.value = record.resultId || '';
+      originalSubjectInput.value = record.subject || '';
+      originalStudentInput.value = record.studentIdentifier || '';
+
+      formHeading.innerHTML = '<i class="fa-solid fa-pen-to-square"></i> Edit Assessment Score';
+      submitBtn.innerHTML = '<i class="fa-solid fa-check"></i> Update Assessment Score';
+      submitBtn.style.background = '#d97706';
+      cancelEditBtn.style.display = 'inline-flex';
+      manualForm.classList.add('edit-mode-form');
+
+      manualForm.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+
+    function resetToNewEntryMode() {
+      editResultIdInput.value = '';
+      originalSubjectInput.value = '';
+      originalStudentInput.value = '';
+
+      manualForm.reset();
+      document.getElementById('session').value = defaultSession;
+
+      formHeading.innerHTML = '<i class="fa-solid fa-pen"></i> Record Assessment Scores';
+      submitBtn.innerHTML = '<i class="fa-solid fa-save"></i> Save Assessment Score';
+      submitBtn.style.background = '#0066cc';
+      cancelEditBtn.style.display = 'none';
+      manualForm.classList.remove('edit-mode-form');
+      if (clientErrorAlert) clientErrorAlert.style.display = 'none';
+    }
+
+    function handleEditButtonClick(btn) {
+      enterEditMode({
+        resultId: btn.dataset.resultId,
+        classLevel: btn.dataset.class,
+        term: btn.dataset.term,
+        session: btn.dataset.session,
+        studentIdentifier: btn.dataset.studentIdentifier,
+        subject: btn.dataset.subject,
+        ca1: Number(btn.dataset.ca1 || 0),
+        ca2: Number(btn.dataset.ca2 || 0),
+        exam: Number(btn.dataset.exam || 0),
+        teacherRemark: btn.dataset.remark || '',
+      });
+    }
+
+    // Intercept submission when in Edit Mode to call PUT /api/scores/:id
+    if (manualForm) {
+      manualForm.addEventListener('submit', async (e) => {
+        const resultId = editResultIdInput.value.trim();
+        const currentStudent = document.getElementById('studentIdentifier').value.trim();
+        const origStudent = originalStudentInput.value.trim();
+
+        // Only use PUT /api/scores/:id when editing the same student's result document
+        if (!resultId || (origStudent && currentStudent !== origStudent)) {
+          return; // allow normal POST /teacher/upload/manual submission
+        }
+
+        e.preventDefault();
+        if (clientErrorAlert) clientErrorAlert.style.display = 'none';
+
+        const originalBtnHtml = submitBtn.innerHTML;
+        submitBtn.disabled = true;
+        submitBtn.innerHTML = '<i class="fa fa-spinner fa-spin"></i> Updating...';
+
+        const payload = {
+          term: document.getElementById('term').value,
+          session: document.getElementById('session').value.trim(),
+          originalSubject: originalSubjectInput.value.trim(),
+          mergeSubjects: true,
+          teacherRemark: document.getElementById('teacherRemark').value.trim(),
+          subjects: [
+            {
+              name: document.getElementById('subject').value,
+              ca1: Number(document.getElementById('ca1').value || 0),
+              ca2: Number(document.getElementById('ca2').value || 0),
+              exam: Number(document.getElementById('exam').value || 0),
+            },
+          ],
+        };
+
+        try {
+          const response = await fetch(`/api/scores/${encodeURIComponent(resultId)}`, {
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'application/json',
+              'Accept': 'application/json',
+            },
+            body: JSON.stringify(payload),
+          });
+
+          const data = await response.json();
+
+          if (response.ok && data.success) {
+            const subName = payload.subjects[0].name;
+            const totalScore = payload.subjects[0].ca1 + payload.subjects[0].ca2 + payload.subjects[0].exam;
+            window.location.href =
+              '/teacher/upload?success=' +
+              encodeURIComponent(`Updated ${subName} score (${totalScore}) successfully.`);
+          } else {
+            if (clientErrorAlert) {
+              clientErrorAlert.innerText = '❌ ' + (data.message || 'Failed to update score.');
+              clientErrorAlert.style.display = 'block';
+            }
+            submitBtn.disabled = false;
+            submitBtn.innerHTML = originalBtnHtml;
+          }
+        } catch (err) {
+          console.error('Score update error:', err);
+          // Fallback to standard form POST /teacher/upload/manual if fetch fails
+          manualForm.submit();
+        }
+      });
+    }
+
+    // Auto-populate Edit Mode when navigated from /teacher/review?editResultId=...
+    <% if (typeof editRecord !== 'undefined' && editRecord) { %>
+      enterEditMode(<% - JSON.stringify(editRecord) %>);
+    <% } %>
+
+      // Delete overall result with confirmation and immediate DOM update
+      async function handleDeleteButtonClick(btn) {
+        const resultId = btn.dataset.resultId;
+        const studentName = btn.dataset.studentName || 'this student';
+        const term = btn.dataset.term || '';
+        if (!resultId) return;
+
+        const confirmed = confirm(
+          `Are you sure you want to delete this student's overall result${term ? ` (${studentName} - ${term})` : ''}? This action cannot be undone.`
+        );
+        if (!confirmed) return;
+
+        const clientSuccessAlert = document.getElementById('client-success-alert');
+        if (clientErrorAlert) clientErrorAlert.style.display = 'none';
+        if (clientSuccessAlert) clientSuccessAlert.style.display = 'none';
+
+        const originalHtml = btn.innerHTML;
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fa fa-spinner fa-spin"></i> Deleting...';
+
+        try {
+          const response = await fetch(`/api/results/${encodeURIComponent(resultId)}`, {
+            method: 'DELETE',
+            headers: {
+              'Accept': 'application/json',
+              'Content-Type': 'application/json',
+            },
+          });
+
+          const data = await response.json();
+
+          if (response.ok && data.success) {
+            // Remove all rows associated with the deleted result ID
+            document.querySelectorAll(`#results-table tbody tr[data-result-id="${resultId}"]`).forEach((row) => {
+              row.remove();
+            });
+
+            const tbody = document.getElementById('results-table-body');
+            if (tbody && tbody.querySelectorAll('tr').length === 0) {
+              tbody.innerHTML = '<tr><td colspan="8" style="padding: 20px; text-align: center; color: #777;">No recent scores recorded yet.</td></tr>';
+            }
+
+            if (editResultIdInput && editResultIdInput.value === resultId) {
+              resetToNewEntryMode();
+            }
+
+            if (clientSuccessAlert) {
+              clientSuccessAlert.innerText = `✅ Deleted overall result for ${studentName} successfully.`;
+              clientSuccessAlert.style.display = 'block';
+            }
+          } else {
+            if (clientErrorAlert) {
+              clientErrorAlert.innerText = '❌ ' + (data.message || 'Failed to delete result.');
+              clientErrorAlert.style.display = 'block';
+            }
+            btn.disabled = false;
+            btn.innerHTML = originalHtml;
+          }
+        } catch (err) {
+          console.error('Delete result error:', err);
+          if (clientErrorAlert) {
+            clientErrorAlert.innerText = '❌ Network error while deleting result.';
+            clientErrorAlert.style.display = 'block';
+          }
+          btn.disabled = false;
+          btn.innerHTML = originalHtml;
+        }
+      }
   </script>
 </body>
 

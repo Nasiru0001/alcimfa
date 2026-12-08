@@ -4,20 +4,62 @@ import User from "../models/userModel.js";
 import Student from "../models/studentModel.js";
 import Result from "../models/resultModel.js";
 import Admin from "../models/adminModel.js";
+import Settings from "../models/settingsModel.js";
 import { requireTeacherAuth, redirectIfLoggedIn } from "../middleware/renderMiddleware.js";
 import { findStudentByIdOrReg } from "../controllers/studentController.js";
+import {
+  normalizeClass,
+  normalizeSubject,
+  computeGradeAndRemark,
+  computeGPA,
+} from "../controllers/resultController.js";
 import { loginStaff } from "../controllers/authController.js";
 import bcrypt from "bcryptjs";
 
 const router = express.Router();
 
-// Helper to compute grade & remark
-const computeGradeAndRemark = (total) => {
-  if (total >= 70) return { grade: "A", remark: "Excellent" };
-  if (total >= 60) return { grade: "B", remark: "Very Good" };
-  if (total >= 50) return { grade: "C", remark: "Good" };
-  if (total >= 40) return { grade: "D", remark: "Fair" };
-  return { grade: "F", remark: "Poor" };
+// Collect deduplicated assigned class levels from both assignedClasses and assignedSubjects
+const getEffectiveAssignedClasses = (teacher) => {
+  const fromClasses = Array.isArray(teacher?.assignedClasses) ? teacher.assignedClasses : [];
+  const fromSubjects = Array.isArray(teacher?.assignedSubjects)
+    ? teacher.assignedSubjects
+        .map((item) => (item && typeof item === "object" ? item.classLevel : null))
+        .filter(Boolean)
+    : [];
+
+  const classMap = new Map();
+  for (const cls of [...fromClasses, ...fromSubjects]) {
+    const norm = normalizeClass(cls);
+    if (norm && !classMap.has(norm)) {
+      classMap.set(norm, cls.toString().trim());
+    }
+  }
+  return Array.from(classMap.values());
+};
+
+// Check whether teacher is assigned to a specific subject & class (normalized comparison)
+const isTeacherAssignedToSubject = (teacher, subjectName, classLevel) => {
+  const effectiveNormClasses = getEffectiveAssignedClasses(teacher).map(normalizeClass);
+  const targetClassNorm = normalizeClass(classLevel);
+  const targetSubjNorm = normalizeSubject(subjectName);
+  const assignedSubjects = Array.isArray(teacher?.assignedSubjects) ? teacher.assignedSubjects : [];
+
+  if (assignedSubjects.length > 0) {
+    return assignedSubjects.some((item) => {
+      const assignedSub = normalizeSubject(item?.subjectName || (typeof item === "string" ? item : ""));
+      const assignedClass = normalizeClass(item?.classLevel);
+
+      if (item?.classLevel) {
+        return assignedSub === targetSubjNorm && assignedClass === targetClassNorm;
+      }
+      return (
+        assignedSub === targetSubjNorm &&
+        (effectiveNormClasses.length === 0 || effectiveNormClasses.includes(targetClassNorm))
+      );
+    });
+  }
+
+  return effectiveNormClasses.length === 0 || effectiveNormClasses.includes(targetClassNorm);
 };
 
 // ==========================================
@@ -145,17 +187,21 @@ router.get("/dashboard", requireTeacherAuth, async (req, res) => {
       return res.redirect("/teacher/login");
     }
 
-    const assignedClasses = teacher.assignedClasses || [];
+    const assignedClasses = getEffectiveAssignedClasses(teacher);
+    const assignedNormClasses = assignedClasses.map(normalizeClass);
 
-    const studentQuery = { isArchived: false };
-    if (assignedClasses.length > 0) {
-      studentQuery.classLevel = { $in: assignedClasses };
-    }
+    const allActiveStudents = await Student.find({ isArchived: false }).select("_id classLevel");
+    const matchingStudents =
+      assignedNormClasses.length > 0
+        ? allActiveStudents.filter((s) => assignedNormClasses.includes(normalizeClass(s.classLevel)))
+        : allActiveStudents;
+    const studentCount = matchingStudents.length;
 
-    const studentCount = await Student.countDocuments(studentQuery);
-
-    // Total results recorded
-    const totalResults = await Result.countDocuments();
+    // Total results recorded for teacher's assigned classes
+    const totalResults =
+      assignedNormClasses.length > 0
+        ? await Result.countDocuments({ student: { $in: matchingStudents.map((s) => s._id) } })
+        : await Result.countDocuments();
 
     // If client requested JSON (API / Postman)
     if (req.is("json") || (req.accepts("json") && !req.accepts("html"))) {
@@ -210,14 +256,15 @@ router.get("/dashboard", requireTeacherAuth, async (req, res) => {
 router.get("/students", requireTeacherAuth, async (req, res) => {
   try {
     const teacher = req.teacher;
-    const assignedClasses = teacher.assignedClasses || [];
+    const assignedClasses = getEffectiveAssignedClasses(teacher);
+    const assignedNormClasses = assignedClasses.map(normalizeClass);
 
-    const query = { isArchived: false };
-    if (assignedClasses.length > 0) {
-      query.classLevel = { $in: assignedClasses };
-    }
+    const allActiveStudents = await Student.find({ isArchived: false }).sort({ classLevel: 1, name: 1 });
+    const rawStudents =
+      assignedNormClasses.length > 0
+        ? allActiveStudents.filter((s) => assignedNormClasses.includes(normalizeClass(s.classLevel)))
+        : allActiveStudents;
 
-    const rawStudents = await Student.find(query).sort({ classLevel: 1, name: 1 });
     const students = rawStudents.map((s) => ({
       _id: s._id,
       id: s._id,
@@ -249,28 +296,87 @@ router.get("/students", requireTeacherAuth, async (req, res) => {
 router.get("/upload", requireTeacherAuth, async (req, res) => {
   try {
     const teacher = req.teacher;
-    const assignedClasses = teacher.assignedClasses || [];
+    const assignedClasses = getEffectiveAssignedClasses(teacher);
+    const assignedNormClasses = assignedClasses.map(normalizeClass);
 
-    // Fetch recent 10 results
-    const recentResults = await Result.find()
+    const settings = await Settings.findOne();
+    const currentSession = settings?.session || "2024/2025";
+
+    // Filter results to active students in teacher's assigned classes (normalized)
+    const allActiveStudents = await Student.find({ isArchived: false }).select("_id classLevel");
+    const matchingStudentIds =
+      assignedNormClasses.length > 0
+        ? allActiveStudents
+            .filter((s) => assignedNormClasses.includes(normalizeClass(s.classLevel)))
+            .map((s) => s._id)
+        : allActiveStudents.map((s) => s._id);
+
+    const recentResults = await Result.find({ student: { $in: matchingStudentIds } })
       .populate("student")
-      .sort({ createdAt: -1 })
-      .limit(10);
+      .sort({ updatedAt: -1, createdAt: -1 })
+      .limit(20);
 
     const uploadedResults = [];
     for (const r of recentResults) {
       if (r.student && r.subjects && r.subjects.length > 0) {
         for (const s of r.subjects) {
+          // Include only subjects the teacher is assigned to (if assignedSubjects are configured)
+          if (!isTeacherAssignedToSubject(teacher, s.name, r.student.classLevel)) {
+            continue;
+          }
           uploadedResults.push({
+            resultId: r._id.toString(),
+            studentId: r.student._id.toString(),
+            regNumber: r.student.regNumber || "",
             studentName: r.student.name,
+            studentIdentifier: r.student.regNumber || r.student.name,
             class: r.student.classLevel,
             term: r.term,
+            session: r.session,
             subject: s.name,
+            ca1: s.ca1 || 0,
+            ca2: s.ca2 || 0,
             ca: (s.ca1 || 0) + (s.ca2 || 0),
             exam: s.exam || 0,
             total: s.total || 0,
             grade: s.grade || "N/A",
+            teacherRemark: r.teacherRemark || "",
           });
+        }
+      }
+    }
+
+    // Optional pre-fill for Edit Mode when navigated from /teacher/review
+    let editRecord = null;
+    const { editResultId, subject: editSubjectQuery } = req.query;
+    if (editResultId && editResultId.match(/^[0-9a-fA-F]{24}$/)) {
+      const targetResult = await Result.findById(editResultId).populate("student");
+      if (targetResult && targetResult.student && targetResult.subjects?.length > 0) {
+        let targetSub = null;
+        if (editSubjectQuery) {
+          const targetNorm = normalizeSubject(editSubjectQuery);
+          targetSub = targetResult.subjects.find((s) => normalizeSubject(s.name) === targetNorm);
+        }
+        if (!targetSub) {
+          targetSub =
+            targetResult.subjects.find((s) =>
+              isTeacherAssignedToSubject(teacher, s.name, targetResult.student.classLevel)
+            ) || targetResult.subjects[0];
+        }
+        if (targetSub) {
+          editRecord = {
+            resultId: targetResult._id.toString(),
+            classLevel: targetResult.student.classLevel,
+            term: targetResult.term,
+            session: targetResult.session,
+            studentIdentifier: targetResult.student.regNumber || targetResult.student.name,
+            studentName: targetResult.student.name,
+            subject: targetSub.name,
+            ca1: targetSub.ca1 || 0,
+            ca2: targetSub.ca2 || 0,
+            exam: targetSub.exam || 0,
+            teacherRemark: targetResult.teacherRemark || "",
+          };
         }
       }
     }
@@ -280,8 +386,10 @@ router.get("/upload", requireTeacherAuth, async (req, res) => {
       path: "/teacher/upload",
       assignedClassesList: assignedClasses,
       assignedSubjectsList: teacher.assignedSubjects || [],
-      uploadedResults: uploadedResults.slice(0, 10),
+      uploadedResults: uploadedResults.slice(0, 15),
+      currentSession,
       queryStudentId: req.query.studentId || "",
+      editRecord,
       error: req.query.error || null,
       success: req.query.success || null,
     });
@@ -291,63 +399,87 @@ router.get("/upload", requireTeacherAuth, async (req, res) => {
   }
 });
 
-// Process manual score upload
+// Process manual score upload (handles both new entries and edits)
 router.post("/upload/manual", requireTeacherAuth, async (req, res) => {
   try {
     const teacher = req.teacher;
-    const { class: classLevel, term, session, studentIdentifier, subject, ca1, ca2, exam, teacherRemark } = req.body;
+    const {
+      class: classLevel,
+      term,
+      session,
+      studentIdentifier,
+      subject,
+      ca1,
+      ca2,
+      exam,
+      teacherRemark,
+      editResultId,
+      originalSubject,
+    } = req.body;
 
     if (!studentIdentifier || !term || !session || !subject) {
       return res.redirect(`/teacher/upload?error=${encodeURIComponent("Please fill all required score fields.")}`);
     }
 
-    // Locate student
-    const student = await findStudentByIdOrReg(studentIdentifier);
+    // Locate student by ObjectId, regNumber, or exact name fallback
+    let student = await findStudentByIdOrReg(studentIdentifier);
+    if (!student) {
+      const trimmedName = studentIdentifier.trim();
+      const nameCandidates = await Student.find({
+        name: new RegExp(`^${trimmedName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i"),
+        isArchived: false,
+      });
+      if (nameCandidates.length === 1) {
+        student = nameCandidates[0];
+      } else if (nameCandidates.length > 1 && classLevel) {
+        student =
+          nameCandidates.find((s) => normalizeClass(s.classLevel) === normalizeClass(classLevel)) ||
+          nameCandidates[0];
+      }
+    }
+
     if (!student) {
       return res.redirect(`/teacher/upload?error=${encodeURIComponent(`Student "${studentIdentifier}" not found.`)}`);
     }
 
-    // Teacher class restriction check
-    const normalizeClass = (c) => (c || "").toString().toLowerCase().replace(/[\s\-_]+/g, "");
-    const normalizeSubject = (s) => (s || "").toString().toLowerCase().trim().replace(/\s+/g, " ");
-
-    if (teacher.assignedClasses && teacher.assignedClasses.length > 0) {
-      const studentClassNorm = normalizeClass(student.classLevel);
-      if (!teacher.assignedClasses.map(normalizeClass).includes(studentClassNorm)) {
-        return res.redirect(`/teacher/upload?error=${encodeURIComponent(`You are not authorized for class ${student.classLevel}.`)}`);
-      }
+    // Teacher class & subject authorization check (normalized)
+    const effectiveNormClasses = getEffectiveAssignedClasses(teacher).map(normalizeClass);
+    const studentClassNorm = normalizeClass(student.classLevel);
+    if (effectiveNormClasses.length > 0 && !effectiveNormClasses.includes(studentClassNorm)) {
+      return res.redirect(`/teacher/upload?error=${encodeURIComponent(`You are not authorized for class ${student.classLevel}.`)}`);
     }
 
-    // Teacher subject and class restriction check
     if (teacher.assignedSubjects && teacher.assignedSubjects.length > 0) {
-      const studentClass = normalizeClass(student.classLevel);
-      const targetSub = normalizeSubject(subject);
-
-      const isAssigned = teacher.assignedSubjects.some((item) => {
-        const assignedName = normalizeSubject(item.subjectName || (typeof item === "string" ? item : ""));
-        const assignedClass = normalizeClass(item.classLevel);
-
-        if (item.classLevel) {
-          return assignedName === targetSub && assignedClass === studentClass;
-        }
-        return (
-          assignedName === targetSub &&
-          (!teacher.assignedClasses?.length ||
-            teacher.assignedClasses.map(normalizeClass).includes(studentClass))
-        );
-      });
-
-      if (!isAssigned) {
+      if (!isTeacherAssignedToSubject(teacher, subject, student.classLevel)) {
         return res.redirect(
           `/teacher/upload?error=${encodeURIComponent("Unauthorized: You are not assigned to record scores for this subject and class.")}`
         );
       }
     }
 
-    const ca1Val = Math.min(Math.max(Number(ca1) || 0, 0), 20);
-    const ca2Val = Math.min(Math.max(Number(ca2) || 0, 0), 20);
-    const examVal = Math.min(Math.max(Number(exam) || 0, 0), 70);
+    // Validate CA1 (0-20), CA2 (0-20), CA1+CA2 <= 40, Exam (0-70), Total <= 100
+    const ca1Val = Number(ca1 ?? 0);
+    const ca2Val = Number(ca2 ?? 0);
+    const examVal = Number(exam ?? 0);
+
+    if (isNaN(ca1Val) || ca1Val < 0 || ca1Val > 20) {
+      return res.redirect(`/teacher/upload?error=${encodeURIComponent("CA 1 score must be between 0 and 20.")}`);
+    }
+    if (isNaN(ca2Val) || ca2Val < 0 || ca2Val > 20) {
+      return res.redirect(`/teacher/upload?error=${encodeURIComponent("CA 2 score must be between 0 and 20.")}`);
+    }
+    if (ca1Val + ca2Val > 40) {
+      return res.redirect(`/teacher/upload?error=${encodeURIComponent("Total CA (CA 1 + CA 2) cannot exceed 40.")}`);
+    }
+    if (isNaN(examVal) || examVal < 0 || examVal > 70) {
+      return res.redirect(`/teacher/upload?error=${encodeURIComponent("Exam score must be between 0 and 70.")}`);
+    }
+
     const subjectTotal = ca1Val + ca2Val + examVal;
+    if (subjectTotal > 100) {
+      return res.redirect(`/teacher/upload?error=${encodeURIComponent("Total score cannot exceed 100.")}`);
+    }
+
     const { grade, remark } = computeGradeAndRemark(subjectTotal);
 
     const subjectEntry = {
@@ -360,22 +492,53 @@ router.post("/upload/manual", requireTeacherAuth, async (req, res) => {
       remark,
     };
 
-    // Find or create result document for this term/session
-    let result = await Result.findOne({
-      student: student._id,
-      term: term.trim(),
-      session: session.trim(),
-    });
+    // Find existing result document by editResultId (if same student/term/session) or student+term+session
+    let result = null;
+    if (editResultId && editResultId.match(/^[0-9a-fA-F]{24}$/)) {
+      const candidate = await Result.findById(editResultId);
+      if (
+        candidate &&
+        candidate.student.toString() === student._id.toString() &&
+        candidate.term.trim().toLowerCase() === term.trim().toLowerCase() &&
+        candidate.session.trim().toLowerCase() === session.trim().toLowerCase()
+      ) {
+        result = candidate;
+      }
+    }
+
+    if (!result) {
+      result = await Result.findOne({
+        student: student._id,
+        term: term.trim(),
+        session: session.trim(),
+      });
+    }
 
     if (result) {
-      // Update existing subject or add new subject
-      const existingIdx = result.subjects.findIndex((s) => s.name.toLowerCase() === subject.trim().toLowerCase());
-      if (existingIdx >= 0) {
-        result.subjects[existingIdx] = subjectEntry;
+      const targetSubjNorm = normalizeSubject(subject);
+      const origSubjNorm = originalSubject ? normalizeSubject(originalSubject) : null;
+
+      const existingNewIdx = result.subjects.findIndex((s) => normalizeSubject(s.name) === targetSubjNorm);
+      const existingOrigIdx = origSubjNorm
+        ? result.subjects.findIndex((s) => normalizeSubject(s.name) === origSubjNorm)
+        : -1;
+
+      if (existingOrigIdx >= 0 && existingNewIdx >= 0 && existingOrigIdx !== existingNewIdx) {
+        result.subjects[existingNewIdx] = subjectEntry;
+        result.subjects.splice(existingOrigIdx, 1);
+      } else if (existingOrigIdx >= 0) {
+        result.subjects[existingOrigIdx] = subjectEntry;
+      } else if (existingNewIdx >= 0) {
+        result.subjects[existingNewIdx] = subjectEntry;
       } else {
         result.subjects.push(subjectEntry);
       }
-      if (teacherRemark) result.teacherRemark = teacherRemark.trim();
+
+      if (editResultId) {
+        result.teacherRemark = teacherRemark !== undefined ? teacherRemark.trim() : result.teacherRemark;
+      } else if (teacherRemark) {
+        result.teacherRemark = teacherRemark.trim();
+      }
     } else {
       result = new Result({
         student: student._id,
@@ -391,11 +554,15 @@ router.post("/upload/manual", requireTeacherAuth, async (req, res) => {
     const average = totalScore / result.subjects.length;
     result.totalScore = totalScore;
     result.average = Number(average.toFixed(2));
+    result.gpa = Number(computeGPA(average));
     result.resultStatus = average >= 40 ? "Pass" : "Fail";
 
     await result.save();
 
-    return res.redirect(`/teacher/upload?success=${encodeURIComponent(`Scores saved successfully for ${student.name} (${subject.trim()}: ${subjectTotal}).`)}`);
+    const actionVerb = editResultId ? "updated" : "saved";
+    return res.redirect(
+      `/teacher/upload?success=${encodeURIComponent(`Scores ${actionVerb} successfully for ${student.name} (${subject.trim()}: ${subjectTotal}).`)}`
+    );
   } catch (error) {
     console.error("Teacher upload error:", error);
     return res.redirect(`/teacher/upload?error=${encodeURIComponent(error.message || "Failed to save score.")}`);
@@ -410,24 +577,49 @@ router.get("/review", requireTeacherAuth, async (req, res) => {
   try {
     const teacher = req.teacher;
     const { class: filterClass, term: filterTerm } = req.query;
-    const assignedClasses = teacher.assignedClasses || [];
+    const assignedClasses = getEffectiveAssignedClasses(teacher);
+    const assignedNormClasses = assignedClasses.map(normalizeClass);
 
-    const studentFilter = { isArchived: false };
+    // Fetch all active students and normalize class comparisons ("SSS2" === "SSS 2")
+    const allActiveStudents = await Student.find({ isArchived: false }).select("_id classLevel");
+
+    let matchingStudents = [];
     if (filterClass && filterClass !== "all") {
-      studentFilter.classLevel = filterClass;
-    } else if (assignedClasses.length > 0) {
-      studentFilter.classLevel = { $in: assignedClasses };
+      const targetNorm = normalizeClass(filterClass);
+      const isAllowedClass = assignedNormClasses.length === 0 || assignedNormClasses.includes(targetNorm);
+      if (isAllowedClass) {
+        matchingStudents = allActiveStudents.filter((s) => normalizeClass(s.classLevel) === targetNorm);
+      }
+    } else if (assignedNormClasses.length > 0) {
+      matchingStudents = allActiveStudents.filter((s) =>
+        assignedNormClasses.includes(normalizeClass(s.classLevel))
+      );
+    } else {
+      matchingStudents = allActiveStudents;
     }
 
-    const matchingStudents = await Student.find(studentFilter).select("_id");
     const studentIds = matchingStudents.map((s) => s._id);
 
     const resultQuery = { student: { $in: studentIds } };
     if (filterTerm && filterTerm !== "all") {
-      resultQuery.term = filterTerm;
+      resultQuery.term = new RegExp(`^${filterTerm.trim().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}$`, "i");
     }
 
-    const results = await Result.find(resultQuery).populate("student").sort({ createdAt: -1 });
+    const rawResults = await Result.find(resultQuery)
+      .populate("student")
+      .sort({ updatedAt: -1, createdAt: -1 });
+
+    // Attach teacher's editable subject name to each result row
+    const results = rawResults.map((r) => {
+      const obj = r.toObject();
+      const studentClass = obj.student ? obj.student.classLevel : "";
+      const editableSub =
+        (obj.subjects || []).find((s) => isTeacherAssignedToSubject(teacher, s.name, studentClass)) ||
+        (obj.subjects && obj.subjects[0]) ||
+        null;
+      obj.editableSubject = editableSub ? editableSub.name : "";
+      return obj;
+    });
 
     res.render("teacher/review", {
       title: "View Results - Teacher Portal",
@@ -435,6 +627,7 @@ router.get("/review", requireTeacherAuth, async (req, res) => {
       results,
       assignedClassesList: assignedClasses,
       selectedClass: filterClass || "all",
+      selectedClassNorm: normalizeClass(filterClass || "all"),
       selectedTerm: filterTerm || "all",
     });
   } catch (error) {

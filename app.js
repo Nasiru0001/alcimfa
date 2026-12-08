@@ -51,9 +51,9 @@ app.use(session({
 
 // Make session data available to all views
 app.use((req, res, next) => {
-  res.locals.user = req.session.user || null;
-  res.locals.admin = req.session.admin || null;
-  res.locals.teacher = req.session.teacher || (req.session.user && req.session.user.role === 'teacher' ? req.session.user : null);
+  res.locals.user = req.session?.user || null;
+  res.locals.admin = req.session?.admin || null;
+  res.locals.teacher = req.session?.teacher || (req.session?.user && req.session.user.role === 'teacher' ? req.session.user : null);
   next();
 });
 
@@ -138,6 +138,9 @@ app.use((req, res) => {
 // Error handler
 app.use((err, req, res, next) => {
   console.error("Server Error:", err.stack || err.message);
+  if (res.headersSent) {
+    return next(err);
+  }
   if (req.originalUrl && req.originalUrl.startsWith("/api")) {
     const status = err.status || err.statusCode || 500;
     return res.status(status).json({ 
